@@ -1,65 +1,255 @@
-import Image from "next/image";
+'use client';
+
+import { useState, useEffect, useRef, memo, useMemo } from 'react';
+import { Plus, Send, MessageSquare, Sparkles } from 'lucide-react';
+import dynamic from 'next/dynamic';
+import { Chat, Message, ModelId, MODELS } from '@/lib/types';
+import { clsx, type ClassValue } from 'clsx';
+import { twMerge } from 'tailwind-merge';
+
+// Bundle Optimization: Load Markdown dynamically
+const ReactMarkdown = dynamic(() => import('react-markdown'), { 
+  loading: () => <p className="animate-pulse">Loading markdown...</p> 
+});
+
+function cn(...inputs: ClassValue[]) {
+  return twMerge(clsx(inputs));
+}
+
+// Optimization: Memoized Message Item
+const MessageItem = memo(({ message }: { message: Message }) => (
+  <div
+    className={cn(
+      'message-bubble',
+      message.role === 'user' ? 'message-user' : 'message-assistant'
+    )}
+  >
+    <div className="markdown">
+      <ReactMarkdown>{message.content}</ReactMarkdown>
+    </div>
+  </div>
+));
+MessageItem.displayName = 'MessageItem';
+
+// Optimization: Memoized Sidebar Item
+const HistoryItem = memo(({ 
+  chat, 
+  isActive, 
+  onClick 
+}: { 
+  chat: Chat, 
+  isActive: boolean, 
+  onClick: (id: string) => void 
+}) => (
+  <div
+    className={cn('history-item', isActive && 'active')}
+    onClick={() => onClick(chat.id)}
+  >
+    <div className="flex items-center gap-2">
+      <MessageSquare size={14} />
+      <span>{chat.title}</span>
+    </div>
+  </div>
+));
+HistoryItem.displayName = 'HistoryItem';
 
 export default function Home() {
+  const [chats, setChats] = useState<Chat[]>([]);
+  const [currentChatId, setCurrentChatId] = useState<string | null>(null);
+  const [input, setInput] = useState('');
+  const [isLoading, setIsLoading] = useState(false);
+  const [selectedModel, setSelectedModel] = useState<ModelId>('gemini-3.1-flash-lite-preview');
+  const messagesEndRef = useRef<HTMLDivElement>(null);
+
+  // Persistence logic (unchanged but essential)
+  useEffect(() => {
+    const saved = localStorage.getItem('llm-chats');
+    if (saved) {
+      try {
+        const parsed = JSON.parse(saved);
+        setChats(parsed);
+        if (parsed.length > 0) setCurrentChatId(parsed[0].id);
+      } catch (e) { console.error(e); }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (chats.length > 0) localStorage.setItem('llm-chats', JSON.stringify(chats));
+  }, [chats]);
+
+  const scrollToBottom = () => messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  useEffect(() => { scrollToBottom(); }, [chats, currentChatId, isLoading]);
+
+  const currentChat = useMemo(() => 
+    chats.find((c) => c.id === currentChatId), 
+  [chats, currentChatId]);
+
+  const createNewChat = () => {
+    const newChat: Chat = {
+      id: crypto.randomUUID(),
+      title: 'New Chat',
+      modelId: selectedModel,
+      messages: [],
+      createdAt: Date.now(),
+    };
+    setChats(prev => [newChat, ...prev]);
+    setCurrentChatId(newChat.id);
+  };
+
+  const handleSend = async () => {
+    if (!input.trim() || isLoading) return;
+
+    let activeChatId = currentChatId;
+    let currentChats = [...chats];
+
+    if (!activeChatId) {
+      const newChat: Chat = {
+        id: crypto.randomUUID(),
+        title: input.slice(0, 30),
+        modelId: selectedModel,
+        messages: [],
+        createdAt: Date.now(),
+      };
+      currentChats = [newChat, ...currentChats];
+      activeChatId = newChat.id;
+      setCurrentChatId(activeChatId);
+    }
+
+    const userMessage: Message = {
+      id: crypto.randomUUID(),
+      role: 'user',
+      content: input,
+      timestamp: Date.now(),
+    };
+
+    const chatIndex = currentChats.findIndex((c) => c.id === activeChatId);
+    const chat = { ...currentChats[chatIndex] };
+    
+    if (chat.messages.length === 0) {
+      chat.title = input.slice(0, 30) + (input.length > 30 ? '...' : '');
+    }
+
+    chat.messages = [...chat.messages, userMessage];
+    currentChats[chatIndex] = chat;
+    setChats(currentChats);
+    setInput('');
+    setIsLoading(true);
+
+    try {
+      const response = await fetch('/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ messages: chat.messages, modelId: chat.modelId }),
+      });
+
+      const data = await response.json();
+      if (data.error) throw new Error(data.error);
+
+      const assistantMessage: Message = {
+        id: crypto.randomUUID(),
+        role: 'assistant',
+        content: data.content,
+        timestamp: Date.now(),
+      };
+
+      const finalChat = { ...chat, messages: [...chat.messages, assistantMessage] };
+      const finalChats = [...currentChats];
+      finalChats[chatIndex] = finalChat;
+      setChats(finalChats);
+    } catch (error) {
+      console.error(error);
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
   return (
-    <div className="flex min-h-screen items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex min-h-screen w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the page.tsx file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
-          </p>
+    <main>
+      <div className="sidebar">
+        <div className="sidebar-header">
+          <button className="new-chat-btn" onClick={createNewChat}>
+            <Plus size={18} /> New Chat
+          </button>
         </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={16}
+        
+        <div className="chat-history">
+          {chats.map((chat) => (
+            <HistoryItem 
+              key={chat.id} 
+              chat={chat} 
+              isActive={chat.id === currentChatId}
+              onClick={setCurrentChatId}
             />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
+          ))}
         </div>
-      </main>
-    </div>
+
+        <div className="model-selector">
+          <div className="text-xs opacity-50 mb-2 px-1 flex items-center gap-1">
+            <Sparkles size={10} />
+            {currentChat ? `Model: ${currentChat.modelId}` : 'Select Model'}
+          </div>
+          <select 
+            value={currentChat?.modelId || selectedModel} 
+            onChange={(e) => {
+              const newModel = e.target.value as ModelId;
+              setSelectedModel(newModel);
+              if (currentChat) {
+                setChats(prev => prev.map(c => 
+                  c.id === currentChatId ? { ...c, modelId: newModel } : c
+                ));
+              }
+            }}
+          >
+            {MODELS.map((m) => (
+              <option key={m.id} value={m.id}>{m.name}</option>
+            ))}
+          </select>
+        </div>
+      </div>
+
+      <div className="chat-container">
+        <div className="messages-list">
+          {!currentChat?.messages.length && (
+            <div className="flex-1 flex flex-col items-center justify-center opacity-20">
+              <Sparkles size={48} className="mb-4" />
+              <h2 className="text-xl font-medium">How can I help you today?</h2>
+            </div>
+          )}
+          
+          {currentChat?.messages.map((m) => (
+            <MessageItem key={m.id} message={m} />
+          ))}
+          
+          {isLoading && (
+            <div className="message-bubble message-assistant opacity-50">Thinking...</div>
+          )}
+          <div ref={messagesEndRef} />
+        </div>
+
+        <div className="input-area">
+          <div className="input-wrapper">
+            <textarea
+              placeholder="Message Gemini..."
+              rows={1}
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  handleSend();
+                }
+              }}
+            />
+            <button 
+              className="send-button"
+              disabled={!input.trim() || isLoading}
+              onClick={handleSend}
+            >
+              <Send size={18} />
+            </button>
+          </div>
+        </div>
+      </div>
+    </main>
   );
 }
